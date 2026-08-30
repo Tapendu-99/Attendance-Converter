@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Attendance → P/A Converter</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<style>
+  :root{
+    --ink:#1c2321;
+    --paper:#f6f5f1;
+    --line:#d8d5cc;
+    --p-bg:#1f7a4d;
+    --p-bg-soft:#e4f3ea;
+    --a-bg:#b6412c;
+    --a-bg-soft:#fbe7e2;
+    --unset-bg:#e8b93a;
+    --unset-bg-soft:#fdf3d8;
+    --accent:#2f5d62;
+    --mono: "IBM Plex Mono", "SFMono-Regular", Consolas, monospace;
+    --sans: "IBM Plex Sans", "Segoe UI", sans-serif;
+  }
+  *{box-sizing:border-box;}
+  body{ margin:0; background:var(--paper); color:var(--ink); font-family:var(--sans); -webkit-font-smoothing:antialiased; }
+  .wrap{ max-width:1180px; margin:0 auto; padding:28px 20px 80px; }
+  header.top{
+    display:flex; align-items:baseline; justify-content:space-between;
+    border-bottom:2px solid var(--ink); padding-bottom:14px; margin-bottom:22px; flex-wrap:wrap; gap:8px;
+  }
+  header.top h1{ font-family:var(--mono); font-size:20px; letter-spacing:0.02em; margin:0; font-weight:700; }
+  header.top .tag{
+    font-family:var(--mono); font-size:11px; color:var(--accent); text-transform:uppercase;
+    letter-spacing:0.12em; border:1px solid var(--accent); padding:3px 8px; border-radius:2px;
+  }
+  .rule-box{
+    background:#fff; border:1px solid var(--line); border-left:3px solid var(--accent);
+    padding:14px 16px; margin-bottom:22px; font-size:13px; line-height:1.7;
+  }
+  .rule-box .rule-title{
+    font-family:var(--mono); font-size:11px; text-transform:uppercase; letter-spacing:0.1em;
+    color:var(--accent); margin-bottom:6px; font-weight:700;
+  }
+  .rule-box code{
+    font-family:var(--mono); background:var(--a-bg-soft); color:var(--a-bg);
+    padding:1px 5px; border-radius:2px; font-size:12px;
+  }
+  .drop{
+    border:2px dashed var(--line); border-radius:4px; background:#fff; padding:40px 20px;
+    text-align:center; cursor:pointer; transition:border-color .15s, background .15s;
+  }
+  .drop:hover, .drop.drag{ border-color:var(--accent); background:#fbfbf9; }
+  .drop .big{ font-family:var(--mono); font-size:15px; font-weight:700; margin-bottom:6px; }
+  .drop .small{ font-size:12px; color:#6b6b62; }
+  input[type=file]{display:none;}
+  .filebar{
+    display:none; align-items:center; justify-content:space-between; background:#fff;
+    border:1px solid var(--line); padding:10px 14px; margin-top:10px; font-family:var(--mono); font-size:12px;
+  }
+  .filebar button{
+    font-family:var(--sans); font-size:12px; background:none; border:1px solid var(--line);
+    padding:4px 10px; border-radius:2px; cursor:pointer;
+  }
+  .filebar button:hover{border-color:var(--ink);}
+
+  .config{
+    display:none; gap:16px; flex-wrap:wrap; align-items:flex-end;
+    background:#fff; border:1px solid var(--line); padding:12px 14px; margin-top:14px;
+  }
+  .config .field{ display:flex; flex-direction:column; gap:4px; }
+  .config label{ font-family:var(--mono); font-size:10.5px; text-transform:uppercase; letter-spacing:.08em; color:#6b6b62; }
+  .config input[type=number]{
+    width:64px; font-family:var(--mono); font-size:13px; padding:5px 7px;
+    border:1px solid var(--line); border-radius:2px;
+  }
+  .config .hint{ font-size:11px; color:#8a877c; max-width:260px; line-height:1.5; }
+  .config .btn{ align-self:flex-end; }
+
+  .toolbar{
+    display:none; flex-wrap:wrap; gap:10px; align-items:center; margin:16px 0 12px;
+    padding:12px 14px; background:#fff; border:1px solid var(--line);
+  }
+  .toolbar .grp{ display:flex; align-items:center; gap:6px; font-size:12px; }
+  .toolbar .sep{ width:1px; height:22px; background:var(--line); }
+  .legend-dot{ width:11px;height:11px;border-radius:2px;display:inline-block; }
+  .btn{
+    font-family:var(--sans); font-size:12px; font-weight:600; border:1px solid var(--ink);
+    background:var(--ink); color:#fff; padding:7px 13px; border-radius:2px; cursor:pointer;
+  }
+  .btn:hover{background:#000;}
+  .btn.ghost{ background:#fff; color:var(--ink); border:1px solid var(--line); }
+  .btn.ghost:hover{border-color:var(--ink);}
+  .btn.p{border-color:var(--p-bg);color:var(--p-bg);background:#fff;}
+  .btn.p:hover{background:var(--p-bg-soft);}
+  .btn.a{border-color:var(--a-bg);color:var(--a-bg);background:#fff;}
+  .btn.a:hover{background:var(--a-bg-soft);}
+  .btn:disabled{opacity:0.4;cursor:not-allowed;}
+  select{
+    font-family:var(--sans); font-size:12px; padding:6px 8px; border:1px solid var(--line);
+    border-radius:2px; background:#fff; color:var(--ink);
+  }
+
+  .status-line{ font-family:var(--mono); font-size:12px; margin-left:auto; }
+  .status-line b{color:var(--unset-bg);}
+  .status-line.clear b{color:var(--p-bg);}
+
+  .tablewrap{
+    display:none; overflow:auto; max-height:65vh; border:1px solid var(--line); background:#fff;
+  }
+  table{ border-collapse:collapse; font-family:var(--mono); font-size:11.5px; width:max-content; }
+  th, td{ border:1px solid var(--line); padding:0; text-align:center; white-space:nowrap; }
+  thead th{ background:#fff; position:sticky; top:0; z-index:2; padding:5px 8px; font-weight:700; }
+  thead tr.dayrow th{ top:27px; font-weight:400; color:#6b6b62; font-size:10.5px; }
+  tbody th.name{
+    position:sticky; left:0; background:#fff; z-index:1; text-align:left; padding:6px 12px 6px 10px;
+    font-family:var(--sans); font-weight:600; font-size:12px; max-width:260px; overflow:hidden;
+    text-overflow:ellipsis; border-right:2px solid var(--ink);
+  }
+  thead th.name-h{
+    position:sticky; left:0; z-index:3; background:#fff; border-right:2px solid var(--ink);
+    text-align:left; padding-left:10px;
+  }
+  td.cell{ width:38px; height:26px; cursor:default; font-weight:700; }
+  td.cell.P{background:var(--p-bg-soft);color:var(--p-bg);}
+  td.cell.A{background:var(--a-bg-soft);color:var(--a-bg);}
+  td.cell.unset{ background:var(--unset-bg-soft); color:#8a6d13; cursor:pointer; }
+  td.cell.unset:hover{ outline:2px solid var(--unset-bg); outline-offset:-2px; }
+  td.cell.raw-empty{background:#fff;}
+  td.cell.idcol{ background:#fafaf7; color:var(--ink); font-weight:400; font-family:var(--sans); text-align:left; padding-left:10px; }
+  tr.spacer-row td, tr.spacer-row th{ background:#f1f0eb !important; }
+  tr:hover td.cell{filter:brightness(0.97);}
+
+  .foot-note{ font-size:11px; color:#8a877c; margin-top:8px; font-family:var(--mono); }
+  footer.dl{ display:none; margin-top:22px; justify-content:flex-end; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header class="top">
+    <h1>Attendance → P/A Converter</h1>
+    <span class="tag">Runs entirely in your browser</span>
+  </header>
+
+  <div class="rule-box">
+    <div class="rule-title">Classification rule</div>
+    Marked <code>A</code>: Comp Off · Holiday · On Leave · Week Off · WO · Optional Holiday.
+    Everything else with a value in the cell becomes <code style="background:var(--p-bg-soft);color:var(--p-bg);">P</code>.
+    Blank cells are left for you to decide, one by one or in bulk, before download.
+    Header rows and identifier columns (set below) are kept exactly as-is.
+    A row is only processed for attendance if <b>every</b> identifier column in that row has a value —
+    otherwise it's treated as a separator/spacer row and passed through untouched.
+  </div>
+
+  <div class="drop" id="dropZone">
+    <div class="big">Drop your attendance .xlsx here, or click to browse</div>
+    <div class="small">Same layout as your monthly export — identifier column(s), then one column per date</div>
+    <input type="file" id="fileInput" accept=".xlsx,.xls">
+  </div>
+  <div class="filebar" id="fileBar">
+    <span id="fileName"></span>
+    <button id="changeFile">Choose a different file</button>
+  </div>
+
+  <div class="config" id="configBar">
+    <div class="field">
+      <label>Header rows to keep</label>
+      <input type="number" id="headerRowsInput" min="0" max="20" value="3">
+    </div>
+    <div class="field">
+      <label>Identifier columns to keep</label>
+      <input type="number" id="idColsInput" min="1" max="10" value="2">
+    </div>
+    <div class="hint">These leading rows/columns (e.g. Date/Days header, and Name + ID columns) are copied through unchanged. A row is only marked P/A if all identifier columns in it are filled in.</div>
+    <button class="btn ghost" id="reparseBtn">Re-apply</button>
+  </div>
+
+  <div class="toolbar" id="toolbar">
+    <div class="grp"><span class="legend-dot" style="background:var(--p-bg-soft);border:1px solid var(--p-bg);"></span> P</div>
+    <div class="grp"><span class="legend-dot" style="background:var(--a-bg-soft);border:1px solid var(--a-bg);"></span> A</div>
+    <div class="grp"><span class="legend-dot" style="background:var(--unset-bg-soft);border:1px solid var(--unset-bg);"></span> Blank — click to set</div>
+    <div class="grp"><span class="legend-dot" style="background:#f1f0eb;border:1px solid var(--line);"></span> Separator row (untouched)</div>
+    <div class="sep"></div>
+    <button class="btn p" id="allP">Mark all blanks P</button>
+    <button class="btn a" id="allA">Mark all blanks A</button>
+    <div class="sep"></div>
+    <div class="grp">
+      <label for="sortSelect" style="font-family:var(--mono);font-size:10.5px;color:#6b6b62;text-transform:uppercase;">Sort</label>
+      <select id="sortSelect">
+        <option value="original">Original order</option>
+        <option value="col1-asc">Column A — A → Z</option>
+        <option value="col1-desc">Column A — Z → A</option>
+        <option value="col2-asc">Column B — Ascending</option>
+        <option value="col2-desc">Column B — Descending</option>
+      </select>
+    </div>
+    <span class="status-line" id="statusLine"></span>
+  </div>
+
+  <div class="tablewrap" id="tableWrap">
+    <table id="grid"></table>
+  </div>
+  <div class="foot-note" id="footNote"></div>
+
+  <footer class="dl">
+    <button class="btn" id="downloadBtn" disabled>Download converted Excel</button>
+  </footer>
+
+</div>
+
+<script>
+const A_STATUSES = new Set(["comp off","holiday","on leave","week off","wo","optional holiday"]);
+
+let rawAOA = null;
+let sheetName = null;
+let headerRows = 3;
+let idCols = 2;
+let nRows = 0, nCols = 0;
+
+let dataRows = [];      // rows after the header, in ORIGINAL order
+let headerCells = [];   // headerCells[r][c] for r < headerRows
+
+let currentOrder = 'original';
+
+const dropZone = document.getElementById('dropZone');
+const fileInput = document.getElementById('fileInput');
+const fileBar = document.getElementById('fileBar');
+const fileName = document.getElementById('fileName');
+const changeFile = document.getElementById('changeFile');
+const configBar = document.getElementById('configBar');
+const headerRowsInput = document.getElementById('headerRowsInput');
+const idColsInput = document.getElementById('idColsInput');
+const reparseBtn = document.getElementById('reparseBtn');
+const toolbar = document.getElementById('toolbar');
+const tableWrap = document.getElementById('tableWrap');
+const gridEl = document.getElementById('grid');
+const statusLine = document.getElementById('statusLine');
+const downloadFooter = document.querySelector('footer.dl');
+const downloadBtn = document.getElementById('downloadBtn');
+const footNote = document.getElementById('footNote');
+const sortSelect = document.getElementById('sortSelect');
+
+dropZone.addEventListener('click', () => fileInput.click());
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault();
+  dropZone.classList.remove('drag');
+  if (e.dataTransfer.files.length) handleFile(e.dataTransfer.files[0]);
+});
+fileInput.addEventListener('change', e => { if (e.target.files.length) handleFile(e.target.files[0]); });
+changeFile.addEventListener('click', () => fileInput.click());
+reparseBtn.addEventListener('click', () => { readConfig(); buildData(); render(); });
+sortSelect.addEventListener('change', () => { currentOrder = sortSelect.value; render(); });
+
+function readConfig(){
+  headerRows = Math.max(0, parseInt(headerRowsInput.value, 10) || 0);
+  idCols = Math.max(1, parseInt(idColsInput.value, 10) || 1);
+}
+
+function handleFile(file){
+  fileName.textContent = file.name;
+  fileBar.style.display = 'flex';
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try{
+      const data = new Uint8Array(e.target.result);
+      const wb = XLSX.read(data, {type:'array', cellDates:true});
+      sheetName = wb.SheetNames[0];
+      const ws = wb.Sheets[sheetName];
+      rawAOA = XLSX.utils.sheet_to_json(ws, {header:1, defval:"", raw:false, dateNF:'dd-mmm'});
+
+      let maxLen = 0;
+      rawAOA.forEach(r => {
+        for (let c = r.length - 1; c >= 0; c--){
+          if (r[c] !== "" && r[c] !== null && r[c] !== undefined){ maxLen = Math.max(maxLen, c+1); break; }
+        }
+      });
+      nCols = Math.max(maxLen, 1);
+      nRows = rawAOA.length;
+
+      configBar.style.display = 'flex';
+      readConfig();
+      buildData();
+      render();
+      toolbar.style.display = 'flex';
+      tableWrap.style.display = 'block';
+      downloadFooter.style.display = 'flex';
+    }catch(err){
+      alert("Could not read that file. Please upload a valid .xlsx export.\n\n" + err.message);
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function classify(rawVal){
+  const v = (rawVal === null || rawVal === undefined) ? "" : String(rawVal).trim();
+  if (v === "") return "unset";
+  if (A_STATUSES.has(v.toLowerCase())) return "A";
+  return "P";
+}
+
+function cellVal(r, c){
+  const row = rawAOA[r] || [];
+  return row[c] !== undefined ? row[c] : "";
+}
+
+function rowHasAllIdCols(r){
+  for (let c = 0; c < idCols; c++){
+    const v = cellVal(r, c);
+    if (v === "" || v === null || v === undefined) return false;
+  }
+  return true;
+}
+
+function buildData(){
+  headerCells = [];
+  for (let r = 0; r < Math.min(headerRows, nRows); r++){
+    const row = [];
+    for (let c = 0; c < nCols; c++) row.push(cellVal(r, c));
+    headerCells.push(row);
+  }
+
+  dataRows = [];
+  for (let r = headerRows; r < nRows; r++){
+    const isData = rowHasAllIdCols(r);
+    const cells = [];
+    for (let c = 0; c < nCols; c++){
+      const val = cellVal(r, c);
+      if (!isData || c < idCols){
+        cells.push({value: val, status: 'idcol'});
+      } else {
+        const status = classify(val);
+        cells.push({value: val, status: status, originallyBlank: (String(val).trim() === "")});
+      }
+    }
+    dataRows.push({origIndex: r, kind: isData ? 'data' : 'spacer', cells});
+  }
+}
+
+function sortedRows(){
+  if (currentOrder === 'original') return dataRows;
+  const dataOnly = dataRows.filter(r => r.kind === 'data');
+  let colIdx, asc;
+  if (currentOrder === 'col1-asc'){ colIdx = 0; asc = true; }
+  else if (currentOrder === 'col1-desc'){ colIdx = 0; asc = false; }
+  else if (currentOrder === 'col2-asc'){ colIdx = Math.min(1, idCols-1); asc = true; }
+  else { colIdx = Math.min(1, idCols-1); asc = false; }
+
+  const copy = dataOnly.slice();
+  copy.sort((a, b) => {
+    const av = String(a.cells[colIdx] ? a.cells[colIdx].value : "");
+    const bv = String(b.cells[colIdx] ? b.cells[colIdx].value : "");
+    const an = parseFloat(av), bn = parseFloat(bv);
+    let cmp;
+    if (!isNaN(an) && !isNaN(bn) && av.trim() !== "" && bv.trim() !== ""){
+      cmp = an - bn;
+    } else {
+      cmp = av.localeCompare(bv, undefined, {sensitivity:'base', numeric:true});
+    }
+    return asc ? cmp : -cmp;
+  });
+  return copy;
+}
+
+function render(){
+  let html = '<thead>';
+  if (headerCells.length > 0){
+    html += '<tr>';
+    html += `<th class="name-h" colspan="${idCols}">${escapeHtml(headerCells[0].slice(0, idCols).filter(Boolean).join(' ') || 'ID')}</th>`;
+    for (let c = idCols; c < nCols; c++) html += `<th>${escapeHtml(headerCells[0][c])}</th>`;
+    html += '</tr>';
+  }
+  if (headerCells.length > 1){
+    html += '<tr class="dayrow">';
+    html += `<th class="name-h" colspan="${idCols}" style="border-top:none;"></th>`;
+    for (let c = idCols; c < nCols; c++) html += `<th>${escapeHtml(headerCells[1][c])}</th>`;
+    html += '</tr>';
+  }
+  for (let hr = 2; hr < headerCells.length; hr++){
+    html += '<tr class="dayrow">';
+    html += `<th class="name-h" colspan="${idCols}">${escapeHtml(headerCells[hr].slice(0, idCols).filter(Boolean).join(' '))}</th>`;
+    for (let c = idCols; c < nCols; c++) html += `<th>${escapeHtml(headerCells[hr][c])}</th>`;
+    html += '</tr>';
+  }
+  html += '</thead><tbody>';
+
+  const rows = sortedRows();
+  rows.forEach(rowObj => {
+    if (rowObj.kind === 'spacer'){
+      html += `<tr class="spacer-row"><th class="name" colspan="${idCols}">&nbsp;</th>`;
+      for (let c = idCols; c < nCols; c++) html += `<td class="cell raw-empty"></td>`;
+      html += `</tr>`;
+      return;
+    }
+    html += '<tr>';
+    for (let c = 0; c < idCols; c++){
+      html += `<th class="name" ${c===0 ? '' : 'style="border-right:none;"'}>${escapeHtml(rowObj.cells[c].value)}</th>`;
+    }
+    for (let c = idCols; c < nCols; c++){
+      const cell = rowObj.cells[c];
+      const label = cell.status === 'unset' ? '' : cell.status;
+      html += `<td class="cell ${cell.status}" data-orig="${rowObj.origIndex}" data-c="${c}" title="${escapeHtml(cell.value)}">${label}</td>`;
+    }
+    html += '</tr>';
+  });
+  html += '</tbody>';
+  gridEl.innerHTML = html;
+
+  gridEl.querySelectorAll('td.cell.unset, td.cell.P, td.cell.A').forEach(td => {
+    td.addEventListener('click', onCellClick);
+  });
+
+  updateStatusLine();
+}
+
+function findCell(origIndex, c){
+  const rowObj = dataRows.find(r => r.origIndex === origIndex);
+  return rowObj ? rowObj.cells[c] : null;
+}
+
+function onCellClick(e){
+  const td = e.currentTarget;
+  const origIndex = parseInt(td.dataset.orig), c = parseInt(td.dataset.c);
+  const cell = findCell(origIndex, c);
+  if (!cell || !cell.originallyBlank) return;
+  if (cell.status === 'unset') cell.status = 'P';
+  else if (cell.status === 'P') cell.status = 'A';
+  else cell.status = 'unset';
+  td.className = 'cell ' + cell.status;
+  td.textContent = cell.status === 'unset' ? '' : cell.status;
+  updateStatusLine();
+}
+
+function bulkSetBlanks(target){
+  dataRows.forEach(rowObj => {
+    if (rowObj.kind !== 'data') return;
+    rowObj.cells.forEach((cell, c) => {
+      if (c < idCols) return;
+      if (cell.status === 'unset') cell.status = target;
+    });
+  });
+  render();
+}
+
+document.getElementById('allP').addEventListener('click', () => bulkSetBlanks('P'));
+document.getElementById('allA').addEventListener('click', () => bulkSetBlanks('A'));
+
+function countUnset(){
+  let n = 0;
+  dataRows.forEach(rowObj => {
+    if (rowObj.kind !== 'data') return;
+    rowObj.cells.forEach((cell, c) => { if (c >= idCols && cell.status === 'unset') n++; });
+  });
+  return n;
+}
+
+function updateStatusLine(){
+  const n = countUnset();
+  if (n === 0){
+    statusLine.className = 'status-line clear';
+    statusLine.innerHTML = `All cells resolved — ready to download`;
+    downloadBtn.disabled = false;
+    footNote.textContent = '';
+  } else {
+    statusLine.className = 'status-line';
+    statusLine.innerHTML = `<b>${n}</b> blank cell${n === 1 ? '' : 's'} still need P or A`;
+    downloadBtn.disabled = true;
+    footNote.textContent = 'Click a highlighted cell to cycle through blank → P → A, or use the bulk buttons above.';
+  }
+}
+
+function escapeHtml(s){
+  return String(s === null || s === undefined ? "" : s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+downloadBtn.addEventListener('click', () => {
+  const outAOA = [];
+  for (let r = 0; r < headerCells.length; r++){
+    outAOA.push(headerCells[r].slice());
+  }
+  const rows = sortedRows();
+  rows.forEach(rowObj => {
+    const row = new Array(nCols).fill("");
+    for (let c = 0; c < idCols; c++) row[c] = rowObj.cells[c].value;
+    if (rowObj.kind === 'data'){
+      for (let c = idCols; c < nCols; c++){
+        const cell = rowObj.cells[c];
+        row[c] = cell.status === 'unset' ? '' : cell.status;
+      }
+    } else {
+      for (let c = idCols; c < nCols; c++) row[c] = rowObj.cells[c].value;
+    }
+    outAOA.push(row);
+  });
+
+  const ws = XLSX.utils.aoa_to_sheet(outAOA);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, sheetName || 'Attendance');
+  XLSX.writeFile(wb, 'attendance_PA_converted.xlsx');
+});
+</script>
+</body>
+</html>
