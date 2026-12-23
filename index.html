@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Attendance → P/A Converter</title>
+<title>Attendance Code Converter</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <style>
   :root{
@@ -137,9 +137,16 @@
   td.cell.L{background:var(--l-bg-soft);color:var(--l-bg);}
   td.cell.H{background:var(--h-bg-soft);color:var(--h-bg);}
   td.cell.RH{background:var(--rh-bg-soft);color:var(--rh-bg);}
-  td.cell.Co{background:var(--co-bg-soft);color:var(--co-bg);}
+  td.cell.CO{background:var(--co-bg-soft);color:var(--co-bg);}
   td.cell.unset{ background:var(--unset-bg-soft); color:#8a6d13; cursor:pointer; }
   td.cell.unset:hover{ outline:2px solid var(--unset-bg); outline-offset:-2px; }
+  td.cell.raw{ background:#fff; font-weight:400; max-width:150px; overflow:hidden; text-overflow:ellipsis; padding:0 6px; }
+  table.editing td.cell[data-c]{ cursor:pointer; }
+  table.editing td.cell[data-c]:hover{ outline:2px solid var(--accent); outline-offset:-2px; }
+  td.cell.changed{ box-shadow:inset 0 0 0 2px var(--ink); }
+  #editor{ display:none; position:fixed; z-index:10; width:250px; background:#fff; border:1px solid var(--ink); padding:10px; box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  #editor .quick{ display:flex; flex-wrap:wrap; gap:5px; margin-bottom:8px; }
+  #editor input{ width:100%; padding:6px; margin-bottom:8px; font-family:var(--mono); border:1px solid var(--line); }
   td.cell.raw-empty{background:#fff;}
   td.cell.idcol{ background:#fafaf7; color:var(--ink); font-weight:400; font-family:var(--sans); text-align:left; padding-left:10px; }
   tr.spacer-row td, tr.spacer-row th{ background:#f1f0eb !important; }
@@ -153,7 +160,7 @@
 <div class="wrap">
 
   <header class="top">
-    <h1>Attendance → P/A Converter</h1>
+    <h1>Attendance Code Converter</h1>
     <span class="tag">Runs entirely in your browser</span>
   </header>
 
@@ -188,13 +195,6 @@
       <label>Identifier columns to keep</label>
       <input type="number" id="idColsInput" min="1" max="10" value="2">
     </div>
-    <div class="field">
-      <label>Conversion mode</label>
-      <select id="modeSelect">
-        <option value="pa">P / A only</option>
-        <option value="coded">Coded — WO / L / H / RH / Co / A / P</option>
-      </select>
-    </div>
     <div class="hint">These leading rows/columns are copied through unchanged. A row is only marked if all identifier columns in it are filled in.</div>
     <div class="spacer"></div>
     <div class="btns">
@@ -208,6 +208,10 @@
     <div class="action-row">
       <button class="btn p" id="allP">Mark all blanks P</button>
       <button class="btn a" id="allA">Mark all blanks A</button>
+      <div class="sep"></div>
+      <button class="btn ghost" id="editBtn">Edit cells</button>
+      <button class="btn" id="saveBtn" style="display:none">Save changes</button>
+      <button class="btn warn" id="cancelBtn" style="display:none">Cancel</button>
       <div class="sep"></div>
       <div class="grp">
         <label for="sortSelect" style="font-family:var(--mono);font-size:10.5px;color:#6b6b62;text-transform:uppercase;">Sort</label>
@@ -238,23 +242,47 @@
 
 </div>
 
+<div id="editor">
+  <div class="quick"></div>
+  <input type="text" id="editorText" placeholder="Or type any value">
+  <button class="btn" id="editorOk">Apply</button>
+  <button class="btn ghost" id="editorClose">Close</button>
+</div>
+
 <script>
-const A_STATUSES = new Set(["comp off","holiday","on leave","week off","wo","optional holiday"]);
-const CODE_MAP = {
-  "week off": "WO",
-  "wo": "WO",
-  "on leave": "L",
-  "holiday": "H",
-  "restricted holiday": "RH",
-  "comp off": "Co",
-  "absent": "A"
+// Matching ignores capitals, spaces and dots, so "Comp.Off" = "Comp Off".
+const norm = v => String(v).toLowerCase().replace(/[\s.]+/g, '');
+
+// ADD NEW CODES HERE:  "cell text": "result"
+const CODE_RULES = {
+  "10 AM to 7 PM (PH)": "P",
+  "11 AM to 8 PM (V)": "P",
+  "11 AM to 8 PM (PH)": "P",
+  "12 PM to 9 PM (V)": "P",
+  "10 AM to 7 PM FH(PH)SH(V)": "P",
+  "10 AM to 7 PMFH (V) SH (PH)": "P",
+  "1 PM to 10 PM (V)": "P",
+  "OST Visit": "P",
+  "(Leave)": "L",
+  "(Week Off)": "WO",
+  "Week Off": "WO",
+  "WO": "WO",
+  "Comp.Off": "CO",
+  "Absent": "A",
+  // Previous codes
+  "On Leave": "L",
+  "Holiday": "H",
+  "Restricted Holiday": "RH"
 };
+const RULES = new Map(Object.entries(CODE_RULES).map(([k, v]) => [norm(k), v]));
+const CODES = ['P','A','L','WO','CO','H','RH'];
+let srcSheet = null;
+let editing = false, snapshot = null, activeCell = null;
 
 let rawAOA = null;
 let sheetName = null;
 let headerRows = 3;
 let idCols = 2;
-let mode = 'pa';
 let nRows = 0, nCols = 0;
 
 let dataRows = [];
@@ -269,7 +297,6 @@ const changeFile = document.getElementById('changeFile');
 const configBar = document.getElementById('configBar');
 const headerRowsInput = document.getElementById('headerRowsInput');
 const idColsInput = document.getElementById('idColsInput');
-const modeSelect = document.getElementById('modeSelect');
 const refreshBtn = document.getElementById('refreshBtn');
 const resetBtn = document.getElementById('resetBtn');
 const toolbar = document.getElementById('toolbar');
@@ -293,29 +320,21 @@ dropZone.addEventListener('drop', e => {
 });
 fileInput.addEventListener('change', e => { if (e.target.files.length) handleFile(e.target.files[0]); });
 changeFile.addEventListener('click', () => fileInput.click());
-refreshBtn.addEventListener('click', () => { readConfig(); buildData(); updateRuleText(); render(); });
+refreshBtn.addEventListener('click', () => { if (!confirm('Re-run the conversion? Manual changes will be lost.')) return; stopEditing(); readConfig(); buildData(); updateRuleText(); render(); });
 resetBtn.addEventListener('click', resetAll);
 sortSelect.addEventListener('change', () => { currentOrder = sortSelect.value; render(); });
 
 function readConfig(){
   headerRows = Math.max(0, parseInt(headerRowsInput.value, 10) || 0);
   idCols = Math.max(1, parseInt(idColsInput.value, 10) || 1);
-  mode = modeSelect.value;
 }
 
 function updateRuleText(){
-  if (mode === 'coded'){
-    ruleText.innerHTML = 'Week Off → <code style="background:var(--wo-bg-soft);color:var(--wo-bg);">WO</code>, '
-      + 'On Leave → <code style="background:var(--l-bg-soft);color:var(--l-bg);">L</code>, '
-      + 'Holiday → <code style="background:var(--h-bg-soft);color:var(--h-bg);">H</code>, '
-      + 'Restricted Holiday → <code style="background:var(--rh-bg-soft);color:var(--rh-bg);">RH</code>, '
-      + 'Comp Off → <code style="background:var(--co-bg-soft);color:var(--co-bg);">Co</code>, '
-      + 'Absent → <code style="background:var(--a-bg-soft);color:var(--a-bg);">A</code>. '
-      + 'Everything else with a value becomes <code style="background:var(--p-bg-soft);color:var(--p-bg);">P</code>.';
-  } else {
-    ruleText.innerHTML = 'Marked <code style="background:var(--a-bg-soft);color:var(--a-bg);">A</code>: Comp Off · Holiday · On Leave · Week Off · WO · Optional Holiday. '
-      + 'Everything else with a value in the cell becomes <code style="background:var(--p-bg-soft);color:var(--p-bg);">P</code>.';
-  }
+  const groups = {};
+  Object.entries(CODE_RULES)
+    .forEach(([k, v]) => (groups[v] = groups[v] || []).push(escapeHtml(k)));
+  ruleText.innerHTML = CODES.filter(c => groups[c]).map(c => `<code>${c}</code> ${groups[c].join(' · ')}<br>`).join('')
+    + 'Any other text or number is <b>kept exactly as it is</b>.';
 }
 
 function handleFile(file){
@@ -325,9 +344,11 @@ function handleFile(file){
   reader.onload = (e) => {
     try{
       const data = new Uint8Array(e.target.result);
-      const wb = XLSX.read(data, {type:'array', cellDates:true});
+      const wb = XLSX.read(data, {type:'array', cellDates:true, cellNF:true});
       sheetName = wb.SheetNames[0];
       const ws = wb.Sheets[sheetName];
+      srcSheet = ws;
+      stopEditing();
       rawAOA = XLSX.utils.sheet_to_json(ws, {header:1, defval:"", raw:false, dateNF:'dd-mmm'});
 
       let maxLen = 0;
@@ -357,12 +378,9 @@ function handleFile(file){
 function classify(rawVal){
   const v = (rawVal === null || rawVal === undefined) ? "" : String(rawVal).trim();
   if (v === "") return "unset";
-  const key = v.toLowerCase();
-  if (mode === 'coded'){
-    return CODE_MAP[key] || "P";
-  }
-  return A_STATUSES.has(key) ? "A" : "P";
+  return RULES.get(norm(v)) || "raw";
 }
+const labelOf = cell => cell.status === 'unset' ? '' : cell.status === 'raw' ? String(cell.value) : cell.status;
 
 function cellVal(r, c){
   const row = rawAOA[r] || [];
@@ -395,7 +413,7 @@ function buildData(){
         cells.push({value: val, status: 'idcol'});
       } else {
         const status = classify(val);
-        cells.push({value: val, status: status, originallyBlank: (String(val).trim() === "")});
+        cells.push({value: val, status: status, fromSource: true, originallyBlank: (String(val).trim() === "")});
       }
     }
     dataRows.push({origIndex: r, kind: isData ? 'data' : 'spacer', cells});
@@ -430,25 +448,9 @@ function sortedRows(){
 function cssVarFor(cls){ return cls.toLowerCase() + '-bg'; }
 
 function renderLegend(){
-  let items;
-  if (mode === 'coded'){
-    items = [
-      {cls:'P', label:'P — Present (default)'},
-      {cls:'WO', label:'WO — Week Off'},
-      {cls:'L', label:'L — On Leave'},
-      {cls:'H', label:'H — Holiday'},
-      {cls:'RH', label:'RH — Restricted Holiday'},
-      {cls:'Co', label:'Co — Comp Off'},
-      {cls:'A', label:'A — Absent'},
-      {cls:'unset', label:'Blank — click to set P/A'}
-    ];
-  } else {
-    items = [
-      {cls:'P', label:'P — Present'},
-      {cls:'A', label:'A — Absent'},
-      {cls:'unset', label:'Blank — click to set'}
-    ];
-  }
+  const names = {P:'Present', A:'Absent', L:'Leave', WO:'Week Off', CO:'Comp Off', H:'Holiday', RH:'Restricted Holiday'};
+  const items = CODES.map(c => ({cls:c, label:`${c} — ${names[c]}`}));
+  items.push({cls:'unset', label:'Blank — click to set'});
   let html = items.map(it => {
     const v = cssVarFor(it.cls);
     return `<div class="grp"><span class="legend-dot" style="background:var(--${v}-soft);border:1px solid var(--${v});"></span> ${escapeHtml(it.label)}</div>`;
@@ -495,15 +497,17 @@ function render(){
     }
     for (let c = idCols; c < nCols; c++){
       const cell = rowObj.cells[c];
-      const label = cell.status === 'unset' ? '' : cell.status;
-      html += `<td class="cell ${cell.status}" data-orig="${rowObj.origIndex}" data-c="${c}" title="${escapeHtml(cell.value)}">${label}</td>`;
+      const label = escapeHtml(labelOf(cell));
+      const changed = editing && snapshot.get(cell) && snapshot.get(cell).text !== labelOf(cell) ? ' changed' : '';
+      html += `<td class="cell ${cell.status}${changed}" data-orig="${rowObj.origIndex}" data-c="${c}" title="${escapeHtml(cell.value)}">${label}</td>`;
     }
     html += '</tr>';
   });
   html += '</tbody>';
   gridEl.innerHTML = html;
 
-  gridEl.querySelectorAll('td.cell.unset, td.cell.P, td.cell.A').forEach(td => {
+  gridEl.classList.toggle('editing', editing);
+  gridEl.querySelectorAll('td.cell[data-c]').forEach(td => {
     td.addEventListener('click', onCellClick);
   });
 
@@ -519,21 +523,79 @@ function onCellClick(e){
   const td = e.currentTarget;
   const origIndex = parseInt(td.dataset.orig), c = parseInt(td.dataset.c);
   const cell = findCell(origIndex, c);
-  if (!cell || !cell.originallyBlank) return;
+  if (!cell) return;
+  if (editing){ openEditor(td, cell); return; }
+  if (!cell.originallyBlank || !['unset','P','A'].includes(cell.status)) return;
   if (cell.status === 'unset') cell.status = 'P';
   else if (cell.status === 'P') cell.status = 'A';
   else cell.status = 'unset';
+  cell.fromSource = false;
   td.className = 'cell ' + cell.status;
   td.textContent = cell.status === 'unset' ? '' : cell.status;
   updateStatusLine();
 }
+
+function openEditor(td, cell){
+  activeCell = cell;
+  const box = document.getElementById('editor');
+  box.querySelector('.quick').innerHTML = CODES.map(c => `<button class="btn ghost" data-v="${c}">${c}</button>`).join('')
+    + '<button class="btn ghost" data-v="">Blank</button>';
+  box.style.display = 'block';
+  const r = td.getBoundingClientRect();
+  box.style.left = Math.max(8, Math.min(r.left, innerWidth - 260)) + 'px';
+  box.style.top = Math.max(8, Math.min(r.bottom + 4, innerHeight - box.offsetHeight - 8)) + 'px';
+  const input = document.getElementById('editorText');
+  input.value = labelOf(cell);
+  input.select();
+}
+function closeEditor(){ document.getElementById('editor').style.display = 'none'; activeCell = null; }
+function applyEdit(text){
+  if (!activeCell) return;
+  const t = text.trim();
+  if (t !== labelOf(activeCell)){
+    const code = CODES.find(c => c === t.toUpperCase());
+    activeCell.status = t === '' ? 'unset' : code || 'raw';
+    activeCell.value = t;
+    activeCell.fromSource = false;
+    if (t === '') activeCell.originallyBlank = true;
+  }
+  closeEditor();
+  const top = tableWrap.scrollTop, left = tableWrap.scrollLeft;
+  render();
+  tableWrap.scrollTop = top; tableWrap.scrollLeft = left;
+}
+function setEditButtons(){
+  document.getElementById('editBtn').style.display = editing ? 'none' : '';
+  ['saveBtn','cancelBtn'].forEach(id => document.getElementById(id).style.display = editing ? '' : 'none');
+  ['allP','allA'].forEach(id => document.getElementById(id).disabled = editing);
+}
+function stopEditing(){ editing = false; snapshot = null; closeEditor(); setEditButtons(); }
+document.getElementById('editBtn').addEventListener('click', () => {
+  editing = true;
+  snapshot = new Map();
+  dataRows.forEach(row => row.cells.forEach(c => snapshot.set(c, {copy: {...c}, text: labelOf(c)})));
+  setEditButtons(); render();
+});
+document.getElementById('saveBtn').addEventListener('click', () => { stopEditing(); render(); });
+document.getElementById('cancelBtn').addEventListener('click', () => {
+  snapshot.forEach((s, cell) => Object.assign(cell, s.copy));
+  stopEditing(); render();
+});
+document.querySelector('#editor .quick').addEventListener('click', e => { if ('v' in e.target.dataset) applyEdit(e.target.dataset.v); });
+document.getElementById('editorOk').addEventListener('click', () => applyEdit(document.getElementById('editorText').value));
+document.getElementById('editorText').addEventListener('keydown', e => {
+  if (e.key === 'Enter') applyEdit(e.target.value);
+  if (e.key === 'Escape') closeEditor();
+});
+document.getElementById('editorClose').addEventListener('click', closeEditor);
+tableWrap.addEventListener('scroll', closeEditor);
 
 function bulkSetBlanks(target){
   dataRows.forEach(rowObj => {
     if (rowObj.kind !== 'data') return;
     rowObj.cells.forEach((cell, c) => {
       if (c < idCols) return;
-      if (cell.status === 'unset') cell.status = target;
+      if (cell.status === 'unset'){ cell.status = target; cell.fromSource = false; }
     });
   });
   render();
@@ -564,6 +626,10 @@ function updateStatusLine(){
     downloadBtn.disabled = true;
     footNote.textContent = 'Click a highlighted cell to cycle through blank → P → A, or use the bulk buttons above.';
   }
+  if (editing){
+    downloadBtn.disabled = true;
+    footNote.textContent = 'Edit mode: click any attendance cell to change it, then Save changes (or Cancel) before downloading.';
+  }
 }
 
 function escapeHtml(s){
@@ -577,13 +643,15 @@ downloadBtn.addEventListener('click', () => {
     outAOA.push(headerCells[r].slice());
   }
   const rows = sortedRows();
+  const kept = [];
   rows.forEach(rowObj => {
     const row = new Array(nCols).fill("");
     for (let c = 0; c < idCols; c++) row[c] = rowObj.cells[c].value;
     if (rowObj.kind === 'data'){
       for (let c = idCols; c < nCols; c++){
         const cell = rowObj.cells[c];
-        row[c] = cell.status === 'unset' ? '' : cell.status;
+        row[c] = labelOf(cell);
+        if (cell.status === 'raw' && cell.fromSource) kept.push([outAOA.length, c, rowObj.origIndex]);
       }
     } else {
       for (let c = idCols; c < nCols; c++) row[c] = rowObj.cells[c].value;
@@ -592,17 +660,24 @@ downloadBtn.addEventListener('click', () => {
   });
 
   const ws = XLSX.utils.aoa_to_sheet(outAOA);
+  // Untouched values keep their original Excel type and number format
+  const start = XLSX.utils.decode_range(srcSheet['!ref']).s;
+  kept.forEach(([r, c, orig]) => {
+    const src = srcSheet[XLSX.utils.encode_cell({r: orig + start.r, c: c + start.c})];
+    if (src) ws[XLSX.utils.encode_cell({r, c})] = {...src};
+  });
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, sheetName || 'Attendance');
   XLSX.writeFile(wb, 'attendance_converted.xlsx');
 });
 
 function resetAll(){
+  stopEditing(); srcSheet = null;
   rawAOA = null; sheetName = null; nRows = 0; nCols = 0;
   dataRows = []; headerCells = []; currentOrder = 'original';
-  headerRowsInput.value = 3; idColsInput.value = 2; modeSelect.value = 'pa';
+  headerRowsInput.value = 3; idColsInput.value = 2;
   sortSelect.value = 'original';
-  headerRows = 3; idCols = 2; mode = 'pa';
+  headerRows = 3; idCols = 2;
   fileInput.value = '';
   fileBar.style.display = 'none';
   configBar.style.display = 'none';
